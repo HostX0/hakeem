@@ -1,13 +1,16 @@
 #!/bin/zsh
 # Builds dist/Hakeem.app. Set SIGN_ID to a signing identity; without it the app is signed for this Mac only.
+# UNIVERSAL=1 builds for both Apple silicon and Intel.
 set -euo pipefail
 cd "${0:h}/.."
 VERSION=${VERSION:-0.1.0}
-swift build -c release --product Hakeem
+FLAGS=(-c release)
+[[ -n ${UNIVERSAL:-} ]] && FLAGS+=(--arch arm64 --arch x86_64)
+swift build $FLAGS --product Hakeem
 APP=dist/Hakeem.app
 rm -rf dist/Hakeem.app dist/icon.iconset
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources dist/icon.iconset
-cp "$(swift build -c release --show-bin-path)/Hakeem" $APP/Contents/MacOS/Hakeem
+cp "$(swift build $FLAGS --show-bin-path)/Hakeem" $APP/Contents/MacOS/Hakeem
 swift scripts/icon.swift dist/icon.iconset
 iconutil -c icns dist/icon.iconset -o $APP/Contents/Resources/Hakeem.icns
 rm -rf dist/icon.iconset
@@ -31,5 +34,6 @@ cat > $APP/Contents/Info.plist <<P
 <key>NSDownloadsFolderUsageDescription</key><string>Hakeem lists large old downloads for you to decide on. / الحكيم يعرضلك التنزيلات الكبيرة القديمة حتى تقرر.</string>
 </dict></plist>
 P
-codesign --force --options runtime --sign "${SIGN_ID:--}" $APP
+STAMP=(); [[ ${SIGN_ID:-} == "Developer ID"* ]] && STAMP=(--timestamp)
+codesign --force --options runtime $STAMP --sign "${SIGN_ID:--}" $APP
 codesign --verify --strict $APP && echo "built $APP"
