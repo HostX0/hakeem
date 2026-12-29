@@ -22,6 +22,9 @@ final class Model: ObservableObject {
     @Published var grew: (name: String, bytes: Int64)?
     @Published var history: [HistoryEntry] = []
     @Published var problem: String?
+    /// The last automatic check and what it came to.
+    @Published var lastCheck: (date: Date, outcome: Outcome)?
+    @Published var closed: [String] = []
     @Published var page = Page.main
     @Published var open = false
 
@@ -33,7 +36,9 @@ final class Model: ObservableObject {
     @AppStorage("roots") private var rootsText = ""
 
     private var timer: Timer?
-    private var lastScan = Date.distantPast
+    private var rhythm = Rhythm()
+    private var idleApps = IdleApps()
+    private var retry: Task<Void, Never>?
     private var lastSharedSearch = Date.distantPast
     private var lastNotice = Date.distantPast
     private var helpers = IdleHelpers()
@@ -59,6 +64,12 @@ final class Model: ObservableObject {
             guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             MainActor.assumeIsolated { self?.used[app.processIdentifier] = Date() }
         }
+        center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  let name = app.bundleURL?.deletingPathExtension().lastPathComponent, CacheRule.belongs(toAppNamed: name) else { return }
+            // Its cache can be cleaned now, once it is clear the app was not just restarting.
+            MainActor.assumeIsolated { self?.rhythm.wake(); self?.check(after: 11 * 60) }
+        }
         history = HistoryEntry.load(home: NSHomeDirectory())
         forecast = Forecast.load(home: NSHomeDirectory())
         schedule()
@@ -70,7 +81,6 @@ final class Model: ObservableObject {
 
     private func schedule() {
         timer?.invalidate()
-        let every = Self.intervals[min(max(interval, 0), Self.intervals.count - 1)]
         timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.tick() }
         }
@@ -82,56 +92,79 @@ final class Model: ObservableObject {
         memory = Memory.read()
     }
 
-    /// The light check. A full scan and cleaning follow only when they are due.
+    /// Looks again later, on top of the regular timer.
+    private func check(after seconds: TimeInterval) {
+        retry?.cancel()
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            if !Task.isCancelled { await self?.tick() }
+        }
+    }
+
+    /// One automatic round: look, decide, act, and note what came of it.
     func tick() async {
         refresh()
         guard started, !isWorking else { return }
         if forecast.add(free: disk.free) { forecast.save(home: NSHomeDirectory()) }
         await checkMemory()
-        guard !Machine.isLowBattery, !Machine.isBusy else { return }
-        let due: TimeInterval = switch plannedLevel { case .calm: 86400; case .watch: 6 * 3600; case .tight, .critical: 3600 }
-        if Date().timeIntervalSince(lastScan) >= due { await scan() }
-        if automatic { await cleanAutomatically() }
+        if Machine.isLowBattery { return note(.waitingBattery) }
+        if Machine.isBusy { check(after: 300); return note(.waitingBusy) }
+        let looked = rhythm.isDue(level: plannedLevel, free: disk.free)
+        if looked { await scan() }
+        var gained: Int64?
+        if automatic { gained = await cleanAutomatically() }
+        if looked { rhythm.looked(foundWork: gained != nil, free: disk.free, interval: every) }
+        if let gained { note(.cleaned(gained)) } else if level <= .watch || !automatic { note(.comfortable) } else { note(.nothingSafe) }
         if level == .critical { warn() }
     }
+    /// The same round, asked for by the user.
+    func checkNow() async { rhythm.wake(); await tick() }
+    private func note(_ o: Outcome) { lastCheck = (Date(), o) }
+    private var every: TimeInterval { Self.intervals[min(max(interval, 0), Self.intervals.count - 1)] }
 
     func scan() async {
         guard !isWorking else { return }
         started = true
         phase = .scanning
         let env = Environment.live(extraRoots: extraRoots), home = env.home
-        let work = Task.detached(priority: .utility) { () -> (Plan, [Decision], Growth) in
+        let work = Task.detached(priority: .utility) { () -> (Plan, [Decision]) in
             async let decisions = Decision.onDisk(home: home)
             let plan = Scanner(env: env).plan()
-            var growth = Growth.load(home: home)
-            growth.record(home: home)
-            return (plan, await decisions, growth)
+            return (plan, await decisions)
         }
-        let (p, d, g) = await work.value
-        plan = p; diskDecisions = d; grew = g.biggest
-        lastScan = Date()
+        let (p, d) = await work.value
+        plan = p; diskDecisions = d
         refresh()
         await checkMemory()
         phase = .idle
-        findSharedCopies(in: env.roots)
+        dailyWork(roots: env.roots, home: home)
     }
 
     /// Reads every file's private size, so it runs once a day, after the scan, without holding anything up.
-    private func findSharedCopies(in roots: [String]) {
+    private func dailyWork(roots: [String], home: String) {
         guard Date().timeIntervalSince(lastSharedSearch) >= 86400, !Machine.isLowBattery else { return }
         lastSharedSearch = Date()
         Task {
-            sharedDecisions = await Task.detached(priority: .background) { Decision.sharedCopies(in: roots) }.value
+            (sharedDecisions, grew) = await Task.detached(priority: .background) {
+                var growth = Growth.load(home: home)
+                growth.record(home: home)
+                return (Decision.sharedCopies(in: roots), growth.biggest)
+            }.value
         }
     }
 
     func clean() async { await run(ready, policy: .manual, automatic: false) }
 
-    private func cleanAutomatically() async {
-        let level = plannedLevel, policy = Policy.automatic(level), habits = Habits(history: history)
-        let list = (plan?.allowed(by: policy) ?? []).filter { !habits.resting($0, level: level) }
-        guard list.contains(where: { $0.kind == .temp }) || list.reduce(0, { $0 + $1.bytes }) >= gigabyte / 4 else { return }
-        await run(list, policy: policy, automatic: true)
+    /// Returns what was gained, or nil when nothing was worth removing.
+    private func cleanAutomatically() async -> Int64? {
+        let level = plannedLevel
+        let planner = Planner(disk: disk, level: level, habits: Habits(history: history))
+        let list = planner.choose(plan?.candidates ?? []).filter { $0.verdict == .take }.map(\.candidate)
+        guard !list.isEmpty else { return nil }
+        let before = history.count
+        await run(list, policy: .automatic(level), automatic: true)
+        phase = .idle
+        return history.count > before ? history.last?.gained : nil
     }
 
     private func run(_ list: [Candidate], policy: Policy, automatic: Bool) async {
@@ -162,6 +195,16 @@ final class Model: ObservableObject {
     private static let keepOpen = ["com.apple.", "com.anthropic.", "com.openai.", "com.googlecode.iterm2", "com.docker.",
                                    "dev.warp.", "net.kovidgoyal.kitty", "com.mitchellh.ghostty", "com.google.drivefs", "com.utmapp."]
 
+    /// Processes that have a normal window, on any desktop, minimised or hidden. nil when it cannot be read.
+    private static func windowOwners() -> Set<pid_t>? {
+        guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]], !list.isEmpty else { return nil }
+        return Set(list.compactMap { w in
+            guard w[kCGWindowLayer as String] as? Int == 0, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let b = w[kCGWindowBounds as String] as? [String: Double], (b["Width"] ?? 0) > 60, (b["Height"] ?? 0) > 60 else { return nil }
+            return pid
+        })
+    }
+
     private func checkMemory() async {
         let snapshot = await Task.detached(priority: .utility) { ProcessSnapshot.take() }.value
         for pid in helpers.idle(in: snapshot) where automatic { kill(pid, SIGTERM) }
@@ -169,16 +212,28 @@ final class Model: ObservableObject {
         var out: [Decision] = []
         if let r = Decision.restart(memory) { out.append(r) }
         if memory.state != .comfortable {
+            let now = Date(), windows = Self.windowOwners()
             let apps = NSWorkspace.shared.runningApplications.filter { a in
-                a.activationPolicy == .regular && !a.isActive && a.processIdentifier != getpid()
-                    && !Self.keepOpen.contains { a.bundleIdentifier?.hasPrefix($0) ?? true }
+                a.activationPolicy == .regular && !a.isActive && a.processIdentifier != getpid() && a.bundleURL != nil
+            }
+            func idle(_ a: NSRunningApplication) -> TimeInterval {
+                now.timeIntervalSince(used[a.processIdentifier] ?? max(launched, a.launchDate ?? launched))
             }
             let sizes = ProcessMemory.footprints(of: apps.compactMap { $0.bundleURL?.path }, in: snapshot)
+            let closable = idleApps.closable(apps.map { a in
+                .init(bundleID: a.bundleIdentifier ?? "", category: a.bundleURL.flatMap { Bundle(url: $0)?.infoDictionary?["LSApplicationCategoryType"] as? String } ?? "",
+                      bundle: a.bundleURL!.path, hasWindows: windows?.contains(a.processIdentifier) ?? true, idle: idle(a))
+            }, cpu: sizes.mapValues(\.cpu))
             for a in apps {
-                let since = Date().timeIntervalSince(used[a.processIdentifier] ?? max(launched, a.launchDate ?? launched))
-                guard let path = a.bundleURL?.path, let bytes = sizes[path], bytes >= 700_000_000, since >= 3 * 3600 else { continue }
+                guard let path = a.bundleURL?.path, let bytes = sizes[path]?.bytes else { continue }
+                // A normal quit, so the app can still refuse or ask. It has no window, so there is nothing to lose sight of.
+                if automatic, closable.contains(path), bytes >= 200_000_000, a.terminate() {
+                    closed = (closed + [a.localizedName ?? ""]).suffix(5)
+                    continue
+                }
+                guard bytes >= 700_000_000, idle(a) >= 3 * 3600, !Self.keepOpen.contains(where: { a.bundleIdentifier?.hasPrefix($0) ?? true }) else { continue }
                 out.append(.init(id: "app-\(a.processIdentifier)", name: a.localizedName ?? "", bytes: bytes,
-                                 reason: .idleApp(hours: Int(since / 3600)), action: .quit(pid: a.processIdentifier)))
+                                 reason: .idleApp(hours: Int(idle(a) / 3600)), action: .quit(pid: a.processIdentifier)))
             }
         }
         appDecisions = out
@@ -221,6 +276,9 @@ final class Model: ObservableObject {
     }
     func setAutomatic(_ on: Bool) {
         automatic = on
+        // Looking after the Mac means being there after a restart. Turning it off leaves that as it is.
+        if on, !opensAtLogin { opensAtLogin = true }
+        if on { rhythm.wake() }
         if on, notify { UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in } }
     }
     func addFolder() {
@@ -233,7 +291,7 @@ final class Model: ObservableObject {
         let home = NSHomeDirectory()
         let picked = panel.urls.map(\.path).filter { $0.hasPrefix(home + "/") && !$0.hasPrefix(home + "/Library") }
         rootsText = Array(Set(extraRoots + picked)).sorted().joined(separator: "\n")
-        lastScan = .distantPast
+        rhythm.wake()
     }
 
     private func warn() {

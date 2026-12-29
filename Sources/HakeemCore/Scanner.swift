@@ -97,7 +97,7 @@ public struct Scanner: Sendable {
                     .map { (base + "/" + $0, "\(rule.label): \($0.split(separator: "-").first ?? "")") }
             } else { paths = [(env.home + "/" + rule.path, rule.label)] }
             return paths.filter { Safety.isRealFolder($0.0) }.map {
-                Candidate(path: $0.0, kind: .cache, label: $0.1, bytes: 0, lastUsed: .distantPast, owner: $0.0, root: nil)
+                Candidate(path: $0.0, kind: rule.kind, label: $0.1, bytes: 0, lastUsed: .distantPast, owner: $0.0, root: nil)
             }
         }
     }

@@ -251,7 +251,7 @@ struct MainPage: View {
             Group {
                 Row(title: m.s("تحتاج قرارك", "Needs your decision"), action: { go(.decide) }) { Next(text: count(m.openDecisions)) }
                 Divider()
-                Row(title: m.s("يفحص تلقائياً", "Checks automatically"), action: { go(.settings) }) { Next(text: SettingsPage.every(m)[m.interval]) }
+                Row(title: m.automatic ? m.s("يدير الماك وحده", "Looks after this Mac") : m.s("يفحص تلقائياً", "Checks automatically"), action: { go(.settings) }) { Next(text: SettingsPage.every(m)[m.interval]) }
             }.padding(.top, 12)
         }
         .padding(16)
@@ -270,7 +270,17 @@ struct MainPage: View {
         case .idle: break
         }
         if !m.started { return m.s("خلي أشوف الماك أول. ما أمسح شي قبل ما توافق.", "Let me look first. Nothing is removed until you agree.") }
-        if m.readyBytes >= gigabyte / 10, m.level >= .watch { return m.s("أكدر أرجع \(gb(m.readyBytes)) كيكا بأمان.", "I can safely recover \(gb(m.readyBytes)) GB.") }
+        if m.automatic, let last = m.lastCheck {
+            let time = last.date.formatted(.dateTime.hour().minute().locale(Locale(identifier: m.arabic ? "ar_IQ@numbers=latn" : "en")))
+            switch last.outcome {
+            case .cleaned(let b) where b >= gigabyte / 20: return m.s("رجعت \(gb(b)) كيكا وحدي، الساعة \(time).", "Recovered \(gb(b)) GB on my own at \(time).")
+            case .waitingBusy: return m.s("الماك مشغول. أنتظر حتى ما أبطئ شغلك.", "Your Mac is busy. Waiting, so your work is not slowed down.")
+            case .waitingBattery: return m.s("البطارية قليلة. أكمل من تشحن.", "The battery is low. I will continue when it is charging.")
+            case .nothingSafe where m.daysLeft ?? 99 > 14: return m.s("نظفت كل الي أكدر عليه بأمان. الباقي يحتاج قرارك.", "Everything safe is already cleaned. The rest needs your decision.")
+            default: break
+            }
+        }
+        if !m.automatic, m.readyBytes >= gigabyte / 10, m.level >= .watch { return m.s("أكدر أرجع \(gb(m.readyBytes)) كيكا بأمان.", "I can safely recover \(gb(m.readyBytes)) GB.") }
         if let d = m.daysLeft, d <= 14 { return m.s("بهالسرعة القرص يمتلي خلال \(arabicDays(max(d, 1))).", d <= 1 ? "At this pace the disk fills up within a day." : "At this pace the disk fills up in \(d) days.") }
         if let g = m.grew { return m.s("\(g.name) زاد \(gb(g.bytes)) كيكا من آخر يوم.", "\(g.name) grew \(gb(g.bytes)) GB since the last day.") }
         if m.level >= .tight { return m.s("المساحة ضيقة، والباقي يحتاج قرارك.", "Space is tight, and the rest needs your decision.") }
@@ -283,8 +293,9 @@ struct MainPage: View {
         case .cleaning: MainButton(title: m.s("ينظف…", "Cleaning…"), busy: true) {}
         default:
             if m.plan == nil { MainButton(title: m.s("افحص الماك", "Check this Mac")) { Task { await m.scan() } } }
+            else if m.automatic { MainButton(title: m.s("افحص هسه", "Check now"), quiet: true) { Task { await m.checkNow() } } }
             else if m.readyBytes > 0 { MainButton(title: m.s("شوف شنو ينظف", "See what to clean")) { go(.plan) } }
-            else { MainButton(title: m.s("افحص مرة ثانية", "Check again"), quiet: true) { Task { await m.scan() } } }
+            else { MainButton(title: m.s("خليه يدير الماك وحده", "Let it look after this Mac")) { m.setAutomatic(true); Task { await m.checkNow() } } }
         }
     }
     func memoryWord(_ mem: Memory) -> String {
@@ -329,7 +340,7 @@ struct PlanPage: View {
                 Task { await m.clean() }
             }
             HStack {
-                Text(m.s("نظّف وحدك بعد هالمرة", "Do this automatically from now on"))
+                Text(m.s("دير الماك وحدك بعد هالمرة", "Look after this Mac on your own from now on"))
                 Spacer()
                 Toggle("", isOn: .init(get: { m.automatic }, set: m.setAutomatic)).labelsHidden().toggleStyle(Switch())
             }.padding(.horizontal, 2)
@@ -340,6 +351,7 @@ struct PlanPage: View {
         case .packages: m.s("مكتبات مشروع ساكن", "Packages of an idle project")
         case .build: m.s("ملفات بناء مشروع ساكن", "Build files of an idle project")
         case .cache: m.s("كاش أداة مو شغالة", "Cache of a tool not in use")
+        case .app: m.s("كاش برنامج مسدود", "Cache of a closed app")
         case .temp: m.s("ملفات مؤقتة متروكة", "Leftover temporary files")
         }
     }
@@ -436,7 +448,7 @@ struct SettingsPage: View {
                 }
             }.padding(3).background(Color.cell, in: Capsule())
             Group {
-                Row(title: m.s("ينظف وحده", "Clean automatically")) { toggle(.init(get: { m.automatic }, set: m.setAutomatic)) }
+                Row(title: m.s("يدير الماك وحده", "Look after this Mac")) { toggle(.init(get: { m.automatic }, set: m.setAutomatic)) }
                 Divider()
                 Row(title: m.s("ينبهني إذا ضاقت", "Notify me when space is tight")) { toggle(m.$notify) }
                 Divider()
@@ -451,8 +463,8 @@ struct SettingsPage: View {
                 Divider()
                 Row(title: m.s("سد الحكيم", "Quit Hakeem"), action: { NSApp.terminate(nil) }) { EmptyView() }
             }
-            Text(m.s("الفحص خفيف، والتنظيف يصير بس لما يستحق. ما يلمس مستنداتك وصورك ومحادثاتك وسورس مشاريعك.",
-                     "Checks are light, and cleaning happens only when worthwhile. Documents, photos, chats and source code are never touched."))
+            Text(m.s("يقرر وحده شنو ينظف وشوكت، ويبدي بالي ما تحس بيه. ما يلمس مستنداتك وصورك ومحادثاتك وسورس مشاريعك.",
+                     "It decides what to clean and when, starting with what you will miss least. Documents, photos, chats and source code are never touched."))
                 .font(.system(size: 12.5)).foregroundStyle(Color.quiet).fixedSize(horizontal: false, vertical: true)
         }.padding(16)
     }

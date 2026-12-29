@@ -102,7 +102,7 @@ struct Safety {
                 if !found { return .noLockfile }
             }
             return Self.gitRefusal(c.path, root: root)
-        case .cache:
+        case .cache, .app:
             let known = CacheRule.all.contains { rule in
                 rule.path.hasSuffix("/*")
                     ? (c.path as NSString).deletingLastPathComponent == env.home + "/" + rule.path.dropLast(2)
@@ -122,18 +122,33 @@ struct Safety {
         let info = TreeInfo.scan(c.path, precious: rule?.refusePrecious == true ? BuildRule.precious : [])
         if !info.complete { return (info, .unreadable) }
         if info.precious > 0 { return (info, .precious) }
+        if c.path == env.home + "/.nuget/packages", !Self.allFromNuget(c.path) { return (info, .privateSource) }
         // .build keeps package checkouts of its own; anywhere else a repository inside means someone's work.
         if let rule, rule.folder != ".build", info.hasGit { return (info, .nestedRepository) }
         return (info, nil)
     }
 
+    /// A package that came from a private feed or a local folder might not be there to download again.
+    static func allFromNuget(_ folder: String) -> Bool {
+        struct Metadata: Decodable { var source: String? }
+        let files = FileManager.default
+        for package in (try? files.contentsOfDirectory(atPath: folder)) ?? [] where !package.hasPrefix(".") {
+            for version in (try? files.contentsOfDirectory(atPath: folder + "/" + package)) ?? [] where !version.hasPrefix(".") {
+                guard let data = files.contents(atPath: "\(folder)/\(package)/\(version)/.nupkg.metadata"),
+                      let source = try? JSONDecoder().decode(Metadata.self, from: data).source,
+                      source.hasPrefix("https://api.nuget.org/") else { return false }
+            }
+        }
+        return true
+    }
+
     func use(_ c: Candidate, _ processes: ProcessSnapshot) -> Refusal? {
         if processes.uses(c.owner) || processes.uses(c.path) { return .inUse }
-        if c.kind == .cache {
+        if c.kind == .cache || c.kind == .app {
             let rules = CacheRule.all.filter { r in
                 r.path.hasSuffix("/*") ? c.path.hasPrefix(env.home + "/" + r.path.dropLast(1)) : c.path == env.home + "/" + r.path
             }
-            if rules.contains(where: { processes.isRunning(names: $0.names, arguments: $0.arguments) }) { return .inUse }
+            if rules.contains(where: { processes.isRunning(names: $0.names, arguments: $0.arguments) || $0.apps.contains(where: processes.isOpen) }) { return .inUse }
         }
         return nil
     }

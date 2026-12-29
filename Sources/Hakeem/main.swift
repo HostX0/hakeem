@@ -19,12 +19,14 @@ if CommandLine.arguments.contains("--scan") {
     let extra = CommandLine.arguments.drop { $0 != "--scan" }.dropFirst().filter { !$0.hasPrefix("-") }
     let env = Environment.live(extraRoots: Array(extra)), start = Date()
     let plan = Scanner(env: env).plan()
-    let level = Level(disk: Disk.read()!)
-    print("folders: \(env.roots.joined(separator: ", "))\nlevel: \(level)\n\nsafe to clean:")
-    for c in plan.allowed(by: .manual) {
-        print(String(format: "  %7.0f MB  %@  %@", Double(c.bytes) / 1e6, c.kind.rawValue, c.path.replacingOccurrences(of: env.home, with: "~")))
+    let disk = Disk.read()!, space = Forecast.load(home: env.home)
+    let level = Level(disk: disk).anticipating(daysLeft: space.daysLeft(free: disk.free))
+    print("folders: \(env.roots.joined(separator: ", "))\nlevel: \(level), \(gb(disk.free)) GB free, goal \(gb(Level.goal(disk))) GB\n\nwhat it would decide on its own, in this order:")
+    let choices = Planner(disk: disk, level: level, habits: Habits(history: HistoryEntry.load(home: env.home))).choose(plan.candidates)
+    for c in choices {
+        print(String(format: "  %@ %7.0f MB  %@", "\(c.verdict)".padding(toLength: 12, withPad: " ", startingAt: 0), Double(c.candidate.bytes) / 1e6, c.candidate.path.replacingOccurrences(of: env.home, with: "~")))
     }
-    print(String(format: "total %.1f GB\n\nleft alone:", Double(plan.allowed(by: .manual).reduce(0) { $0 + $1.bytes }) / 1e9))
+    print(String(format: "total %.1f GB\n\nleft alone:", Double(choices.filter { $0.verdict == .take }.reduce(0) { $0 + $1.candidate.bytes }) / 1e9))
     for (reason, items) in Dictionary(grouping: plan.skipped, by: \.reason).sorted(by: { $0.value.count > $1.value.count }) {
         print("  \(items.count)  \(reason.rawValue)  e.g. \(items[0].path.replacingOccurrences(of: env.home, with: "~"))")
     }
@@ -74,6 +76,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return nil
         }
         model.start()
+        // `open Hakeem.app --args --autopilot` turns the main switch on.
+        if CommandLine.arguments.contains("--autopilot"), !model.automatic {
+            model.started = true
+            model.setAutomatic(true)
+            Task { await self.model.checkNow() }
+        }
         if !model.started || CommandLine.arguments.contains("--open") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.show() }
         }

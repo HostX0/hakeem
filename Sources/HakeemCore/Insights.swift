@@ -68,12 +68,12 @@ public struct Decision: Identifiable, Equatable, Sendable {
 
 public enum ProcessMemory {
     /// Memory of an app together with its helpers, for each bundle folder.
-    public static func footprints(of bundles: [String], in snapshot: ProcessSnapshot) -> [String: Int64] {
-        var out: [String: Int64] = [:]
+    public static func footprints(of bundles: [String], in snapshot: ProcessSnapshot) -> [String: (bytes: Int64, cpu: Double)] {
+        var out: [String: (bytes: Int64, cpu: Double)] = [:]
         for e in snapshot.executables {
             guard let b = bundles.first(where: { e.value.hasPrefix($0 + "/") }) else { continue }
             var bytes: Int64 = 0, cpu = 0.0, age = 0.0
-            if hk_proc_usage(e.pid, &bytes, &cpu, &age) == 0 { out[b, default: 0] += bytes }
+            if hk_proc_usage(e.pid, &bytes, &cpu, &age) == 0 { let o = out[b] ?? (0, 0); out[b] = (o.bytes + bytes, o.cpu + cpu) }
         }
         return out
     }

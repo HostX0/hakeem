@@ -20,8 +20,9 @@ final class Walker<Tag>: @unchecked Sendable {
     }
 
     /// `visit` runs for one folder at a time and returns the subfolders to go into.
-    func run(threads: Int = max(2, min(6, ProcessInfo.processInfo.activeProcessorCount / 2)),
-             visit: (Folder, hk_dir_info, [Child]) -> [Folder]) {
+    func run(visit: (Folder, hk_dir_info, [Child]) -> [Folder]) {
+        // Work nobody is waiting for stays on one core.
+        let threads = qos_class_self() == QOS_CLASS_BACKGROUND ? 1 : max(2, min(6, ProcessInfo.processInfo.activeProcessorCount / 2))
         withoutActuallyEscaping(visit) { visit in
             DispatchQueue.concurrentPerform(iterations: threads) { _ in worker(visit) }
         }

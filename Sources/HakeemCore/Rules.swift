@@ -34,18 +34,27 @@ struct BuildRule: Sendable {
 }
 
 /// A download or build cache that its tool fills again when needed.
-struct CacheRule: Sendable {
+public struct CacheRule: Sendable {
     var label: String
     /// Relative to the home folder. A trailing "/*" means each folder inside.
     var path: String
     var names: [String] = []
     var arguments: [String] = []
+    /// Bundle names of the app that owns it. It may be removed only while none of them is open.
+    var apps: [String] = []
+    /// Whether closing this app lets a cache be cleaned.
+    public static func belongs(toAppNamed name: String) -> Bool { all.contains { $0.apps.contains(name) } }
+    var kind: Candidate.Kind { apps.isEmpty ? .cache : .app }
 
     static let all: [CacheRule] = [
         .init(label: "Gradle", path: ".gradle/caches", names: ["studio"], arguments: ["org\\.gradle", "gradlew"]),
         .init(label: "npm", path: ".npm/_cacache", arguments: ["npm(-cli\\.js)? (ci|i|install|add|update|exec)\\b"]),
         .init(label: "Yarn", path: "Library/Caches/Yarn", arguments: ["\\byarn\\b"]),
         .init(label: "NuGet", path: ".local/share/NuGet/http-cache", names: ["dotnet"]),
+        .init(label: "NuGet packages", path: ".nuget/packages", names: ["dotnet", "MSBuild", "rider"], arguments: ["OmniSharp", "\\.dll"]),
+        .init(label: "Dart packages", path: ".pub-cache/hosted/pub.dev", names: ["dart", "dartvm", "dartaotruntime", "flutter", "studio"],
+              arguments: ["flutter_tools", "\\b(dart|flutter) "]),
+        .init(label: "uv", path: ".cache/uv", names: ["uv", "uvx"]),
         .init(label: "CocoaPods", path: "Library/Caches/CocoaPods/Pods", arguments: ["\\bpod (install|update|repo)\\b"]),
         .init(label: "SwiftPM", path: "Library/Caches/org.swift.swiftpm",
               names: ["Xcode", "xcodebuild", "swift-build", "swift-package", "swift-test", "swift-run"]),
@@ -54,6 +63,11 @@ struct CacheRule: Sendable {
         .init(label: "Homebrew", path: "Library/Caches/Homebrew/downloads", arguments: ["brew(\\.rb|\\.sh)? "]),
         .init(label: "Xcode", path: "Library/Developer/Xcode/DerivedData/*",
               names: ["Xcode", "xcodebuild", "swift-build", "XCBBuildService", "SWBBuildService"]),
+        .init(label: "Google Chrome", path: "Library/Caches/Google/Chrome", apps: ["Google Chrome"]),
+        .init(label: "Microsoft Edge", path: "Library/Caches/Microsoft Edge", apps: ["Microsoft Edge"]),
+        .init(label: "Brave", path: "Library/Caches/BraveSoftware/Brave-Browser", apps: ["Brave Browser"]),
+        .init(label: "Firefox", path: "Library/Caches/Firefox", apps: ["Firefox"]),
+        .init(label: "ChatGPT", path: "Library/Caches/Codex", apps: ["ChatGPT", "Codex"]),
     ]
 }
 
@@ -63,7 +77,7 @@ enum TempRule {
 }
 
 public struct Candidate: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Codable, Sendable { case packages, build, cache, temp }
+    public enum Kind: String, Codable, Sendable { case packages, build, cache, app, temp }
     public var path: String
     public var kind: Kind
     /// Short name for the list: a project path or a tool name.
@@ -86,6 +100,7 @@ public struct Candidate: Identifiable, Equatable, Sendable {
         let limit: TimeInterval? = switch kind {
         case .packages, .build: policy.project
         case .cache: policy.cache
+        case .app: policy.app
         case .temp: policy.temp
         }
         guard let limit else { return false }
@@ -95,7 +110,7 @@ public struct Candidate: Identifiable, Equatable, Sendable {
 
 public enum Refusal: String, Codable, Error, Sendable {
     case outsideAllowed, link, protectedName, noMarker, noLockfile, tracked, notIgnored, gitUnknown
-    case nestedRepository, precious, unreadable, inUse, recent, cloud, missing, failed
+    case nestedRepository, precious, privateSource, unreadable, inUse, recent, cloud, missing, failed
 }
 
 public struct Environment: Sendable {

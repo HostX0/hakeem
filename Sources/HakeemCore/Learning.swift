@@ -13,6 +13,9 @@ public struct Habits: Sendable {
     /// Days to leave it alone after cleaning it 1, 2, 3, or more times in the last 60 days.
     static let rest: [Double] = [1, 3, 7, 14]
 
+    /// How many times it was cleaned and came back in the last 60 days.
+    public func returns(_ c: Candidate) -> Int { cleaned[c.path]?.count ?? 0 }
+
     /// Whether automatic cleaning should leave this for now. Short of space, one day is enough.
     public func resting(_ c: Candidate, level: Level, now: Date = Date()) -> Bool {
         guard c.kind != .temp, let dates = cleaned[c.path], let last = dates.max() else { return false }

@@ -8,18 +8,19 @@ A small menu bar app that keeps a developer's Mac from filling up. It removes on
 
 ## What it does
 
-- **Checks on a timer, cleans only when it is worth it.** Every 10 minutes, 30 minutes, hour or 6 hours it looks at free space. How much it cleans depends on how tight the disk is.
+- **Decides on its own.** Turn on one switch and it looks after the Mac every 10 minutes, 30 minutes, hour or 6 hours. It starts with what frees the most and will be missed the least, and stops as soon as the disk is comfortable.
+- **Stays out of the way.** It waits while the Mac is busy or the battery is low, and checks less often when there is nothing to do.
 - **Learns.** A cache or build folder that keeps coming back after cleaning is in use, so it is left alone for longer each time.
 - **Looks ahead.** It follows the pace at which the disk fills up, tells you how many days are left, and starts earlier when there are only a few.
 - **Shows real numbers.** Files copied on APFS share their data, so deleting one copy may free nothing. Hakeem counts only what you would really get back, and points out large folders whose data is shared.
 - **Leaves the big calls to you.** Old downloads, an Android emulator, or idle apps holding memory are listed with their size and a reason. Files you approve go to the Trash.
-- **Is honest about memory.** It does not "free" RAM by force, which only slows a Mac down. It stops forgotten Gradle and Kotlin helpers and suggests closing apps you have not used for hours.
+- **Is honest about memory.** It does not "free" RAM by force, which only slows a Mac down. Under memory pressure it stops forgotten Gradle and Kotlin helpers, and closes design, photo, document and game apps that have had no window and nothing to do for three hours. For other apps it only makes a suggestion.
 
 Nothing is removed until you agree, and automatic cleaning is off until you turn it on.
 
 ## What it can remove
 
-`node_modules`, `Pods`, `.dart_tool`, `.next`, `.turbo`, .NET `bin` and `obj`, Cargo `target`, SwiftPM `.build`, Xcode DerivedData, leftover Xcode and Flutter temporary folders, and the caches of Gradle, npm, Yarn, NuGet, CocoaPods, SwiftPM, Go, pip and Homebrew.
+`node_modules`, `Pods`, `.dart_tool`, `.next`, `.turbo`, .NET `bin` and `obj`, Cargo `target`, SwiftPM `.build`, Xcode DerivedData, leftover Xcode and Flutter temporary folders, and the caches of Gradle, npm, Yarn, NuGet, Dart, uv, CocoaPods, SwiftPM, Go, pip and Homebrew. Browser caches go only while the browser is closed; history, passwords and open tabs are not part of them.
 
 A project folder is removed only when all of this is true, and it is checked again right before removal:
 
@@ -63,12 +64,13 @@ Version 0.1, an early release. It has been used on one Apple silicon Mac with ma
 
 برنامج صغير بالشريط العلوي يمنع الماك من الامتلاء. يمسح فقط الملفات الي ترجع وحدها، مثل ملفات البناء وكاش أدوات البرمجة، وبس إذا ماكو شي يستعملها.
 
-- **يفحص كل فترة وينظف لما يستحق:** كل 10 دقائق، نصف ساعة، ساعة، أو 6 ساعات. وكمية التنظيف حسب ضيق المساحة.
+- **يقرر وحده:** تشغل مفتاح واحد، ويفحص كل 10 دقائق، نصف ساعة، ساعة، أو 6 ساعات. يبدي بالي يوفر أكثر وما تحس بيه، ويوقف لما توصل المساحة لحد مريح.
+- **ما يزاحمك:** ينتظر إذا الماك مشغول أو البطارية قليلة.
 - **يتعلم:** الكاش الي يرجع كل مرة معناه مستعمل، فيتركه فترة أطول.
 - **يتوقع:** يحسب سرعة امتلاء القرص، ويكلك كم يوم باقي، ويبدي أبكر إذا الوقت قليل.
 - **أرقام حقيقية:** يحسب بس المساحة الي ترجع فعلاً، ويراويك المجلدات الكبيرة الي بياناتها مشتركة ويا نسخة ثانية.
 - **القرارات الكبيرة إلك:** التنزيلات القديمة والمحاكي والبرامج المتروكة تطلع بقائمة ويا الحجم والسبب، والملفات الي توافق عليها تروح للسلة.
-- **صادق بالرام:** ما يفرغها بالقوة لأن هذا يبطئ الماك.
+- **صادق بالرام:** ما يفرغها بالقوة لأن هذا يبطئ الماك. إذا صار ضغط، يسد برامج التصميم والصور والمستندات والألعاب الي بلا نافذة وما اشتغلت من 3 ساعات.
 
 ما يمسح شي قبل ما توافق، والتنظيف التلقائي مطفي لحد ما تشغله. ما يتصل بالإنترنت وما يطلب كلمة سر الماك.
 

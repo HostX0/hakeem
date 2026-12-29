@@ -14,7 +14,7 @@ enum Shots {
         }
         var plan = Plan()
         plan.candidates = [c("shop/web/node_modules", .packages, 1840), c("Gradle", .cache, 2710), c("clinic/mobile/.dart_tool", .build, 820),
-                           c("api/src/Api/bin", .build, 412), c("npm", .cache, 244), c("flutter_tools.eDvDke", .temp, 131)]
+                           c("api/src/Api/bin", .build, 412), c("Google Chrome", .app, 1310), c("npm", .cache, 244), c("flutter_tools.eDvDke", .temp, 131)]
         let decisions: [Decision] = [
             .init(id: "a", name: "BlueStacks", bytes: 11 * gb, reason: .emulator, action: .trash(["/x"])),
             .init(id: "b", name: "export-2026-12-20.zip", bytes: 9_400_000_000, reason: .oldDownload(days: 9), action: .trash(["/y"])),
@@ -26,13 +26,14 @@ enum Shots {
             m.appDecisions = [.init(id: "r", name: "", bytes: 8_600_000_000, reason: .restart(days: 9), action: .none)]
             m.history = [HistoryEntry(date: .now, gained: 5_100_000_000, automatic: true, items: [.init(label: "Gradle", path: "a", bytes: 1), .init(label: "shop/web/node_modules", path: "b", bytes: 1)])]
         }
-        let saved = (m.lang, m.started, m.interval)
+        let saved = (m.lang, m.started, m.interval, m.automatic)
         for lang in ["ar", "en"] {
             for dark in [false, true] {
                 for page in ["first", "main", "cleaning", "done", "plan", "decide", "settings", "log"] {
                     if (lang == "en") != dark { continue } // one look per language is enough
                     fill(); m.lang = lang; m.page = Page(rawValue: page) ?? .main; m.open = true
                     if page == "first" { m.plan = nil; m.started = false; m.diskDecisions = []; m.appDecisions = []; m.sharedDecisions = [] }
+                    m.automatic = page == "main"; m.lastCheck = (.now, .cleaned(3_400_000_000))
                     if page == "cleaning" { m.phase = .cleaning("Gradle") }
                     if page == "done" { m.plan = Plan(); m.phase = .done(6_100_000_000); m.disk.free = 15_300_000_000 }
                     let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 384, height: 660), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -50,7 +51,7 @@ enum Shots {
                 }
             }
         }
-        (m.lang, m.started, m.interval) = saved
+        (m.lang, m.started, m.interval, m.automatic) = saved
         exit(0)
     }
     /// The app's own window, so no screen recording permission is involved.

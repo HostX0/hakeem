@@ -183,4 +183,29 @@ final class SafetyTests: XCTestCase {
         XCTAssertTrue(s.reliable)
         XCTAssertTrue(s.uses(Environment.canonical(FileManager.default.currentDirectoryPath)!))
     }
+
+    func testAppCacheGoesOnlyWhileItsAppIsClosed() throws {
+        try file("Library/Caches/Google/Chrome/Default/Cache/a", String(repeating: "x", count: 9000), at: home)
+        try file("Library/Application Support/Google/Chrome/Default/History", at: home); try age()
+        env.processes = { Self.processes { $0.executables = [.init(pid: 9, value: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")] } }
+        XCTAssertEqual(reason(scan(), "Google/Chrome"), .inUse)
+        env.processes = { Self.processes() }
+        let plan = scan()
+        XCTAssertEqual(plan.candidates.map(\.kind), [.app])
+        env.processes = { Self.processes { $0.executables = [.init(pid: 9, value: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")] } }
+        XCTAssertEqual(Cleaner(env: env).clean(plan.candidates, policy: .manual).refused.map(\.reason), [.inUse], "opened after the scan")
+        env.processes = { Self.processes() }
+        XCTAssertEqual(Cleaner(env: env).clean(plan.candidates, policy: .manual).removed.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home + "/Library/Application Support/Google/Chrome/Default/History"))
+    }
+
+    func testKeepsPackagesThatMayNotBeDownloadableAgain() throws {
+        let folder = ".nuget/packages"
+        try file("\(folder)/json/1.0/.nupkg.metadata", #"{"version":2,"source":"https://api.nuget.org/v3/index.json"}"#, at: home); try age()
+        XCTAssertEqual(scan().candidates.map(\.label), ["NuGet packages"])
+        try file("\(folder)/ours/1.0/.nupkg.metadata", #"{"version":2,"source":"/Volumes/Work/feed"}"#, at: home); try age()
+        XCTAssertEqual(reason(scan(), folder), .privateSource)
+        try file(".pub-cache/hosted/pub.example.com/a/b.dart", at: home); try age()
+        XCTAssertFalse(scan().candidates.contains { $0.path.contains("pub-cache") })
+    }
 }

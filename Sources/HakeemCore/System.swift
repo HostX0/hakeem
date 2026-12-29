@@ -24,9 +24,13 @@ public enum Level: Int, Comparable, Sendable {
     case calm, watch, tight, critical
     public static func < (a: Level, b: Level) -> Bool { a.rawValue < b.rawValue }
 
+    static func scale(_ disk: Disk) -> Double { min(2.0, max(0.5, Double(disk.total) / Double(494 * gigabyte))) }
+    /// Free space at which the disk is comfortable again: cleaning stops there.
+    public static func goal(_ disk: Disk) -> Int64 { Int64(40 * scale(disk) * Double(gigabyte)) }
+
     /// 40 / 20 / 8 GB on a 500 GB disk, scaled for other sizes within sensible limits.
     public init(disk: Disk) {
-        let scale = min(2.0, max(0.5, Double(disk.total) / Double(494 * gigabyte)))
+        let scale = Self.scale(disk)
         let free = Double(disk.free) / Double(gigabyte)
         switch free {
         case ..<(8 * scale): self = .critical
@@ -41,17 +45,19 @@ public enum Level: Int, Comparable, Sendable {
 public struct Policy: Equatable, Sendable {
     public var project: TimeInterval?
     public var cache: TimeInterval?
+    /// Caches of closed apps such as browsers.
+    public var app: TimeInterval?
     public var temp: TimeInterval = 2 * 86400
 
     public static func automatic(_ level: Level) -> Policy {
         switch level {
         case .calm: Policy(project: nil, cache: nil)
-        case .watch: Policy(project: 3 * 86400, cache: 7 * 86400)
+        case .watch: Policy(project: 3 * 86400, cache: 7 * 86400, app: 86400)
         case .tight, .critical: manual
         }
     }
     /// Also what the "Clean now" button uses.
-    public static let manual = Policy(project: 3 * 3600, cache: 3 * 3600)
+    public static let manual = Policy(project: 3 * 3600, cache: 3 * 3600, app: 600)
 }
 
 public struct Memory: Equatable, Sendable {
@@ -151,6 +157,11 @@ public struct ProcessSnapshot: Sendable {
         let inside = path + "/"
         func hit(_ e: Entry) -> Bool { e.value == path || e.value.hasPrefix(inside) }
         return folders.contains(where: hit) || files.contains(where: hit) || executables.contains(where: hit)
+    }
+
+    public func isOpen(app: String) -> Bool {
+        guard reliable else { return true }
+        return executables.contains { $0.value.contains("/\(app).app/") }
     }
 
     public func isRunning(names: [String], arguments patterns: [String]) -> Bool {
