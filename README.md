@@ -38,9 +38,15 @@ If a check cannot be completed, the folder stays. [LOGIC.md](LOGIC.md) has the f
 
 No network access, no telemetry, no administrator password. Its log stays in `~/Library/Application Support/Hakeem`.
 
+## Install
+
+Download the zip from [the latest release](https://github.com/HostX0/hakeem/releases/latest), open it, and move Hakeem to your Applications folder. It needs macOS 14 or later, and is signed and notarized by Apple.
+
+Hakeem is not on the Mac App Store. Apps there run in a sandbox that hides which files other programs have open, and Hakeem does not remove anything without that check.
+
 ## Build it
 
-You need macOS 14 or later and Xcode 26 or later. There is no ready-made download yet.
+You need macOS 14 or later and Xcode 26 or later.
 
 ```bash
 git clone https://github.com/HostX0/hakeem.git
@@ -79,7 +85,7 @@ Version 0.2, an early release. It has been used on one Apple silicon Mac with ma
 
 ما يمسح شي قبل ما توافق، والتنظيف التلقائي مطفي لحد ما تشغله. ما يتصل بالإنترنت وما يطلب كلمة سر الماك.
 
-طريقة البناء بالأعلى، وتحتاج macOS 14 أو أحدث وXcode 26 أو أحدث. القواعد كاملة بملف [LOGIC.md](LOGIC.md). هاي نسخة أولى مجربة على ماك واحد، فراجع القائمة قبل أول تنظيف.
+**التنصيب:** نزل الملف من [آخر إصدار](https://github.com/HostX0/hakeem/releases/latest)، افتحه، وانقل الحكيم لمجلد التطبيقات. يحتاج macOS 14 أو أحدث، وموقع وموثق من Apple. إذا تريد تبنيه بنفسك، الطريقة بالأعلى وتحتاج Xcode 26 أو أحدث. القواعد كاملة بملف [LOGIC.md](LOGIC.md). هاي نسخة أولى مجربة على ماك واحد، فراجع القائمة قبل أول تنظيف.
 
 ![شاشات الحكيم ببيانات تجريبية](design/app-ar.png)
 
