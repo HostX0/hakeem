@@ -11,6 +11,7 @@ APP=dist/Hakeem.app
 rm -rf dist/Hakeem.app dist/icon.iconset
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources dist/icon.iconset
 cp "$(swift build $FLAGS --show-bin-path)/Hakeem" $APP/Contents/MacOS/Hakeem
+strip -S -x $APP/Contents/MacOS/Hakeem   # debug records hold paths of the Mac it was built on
 swift scripts/icon.swift dist/icon.iconset
 iconutil -c icns dist/icon.iconset -o $APP/Contents/Resources/Hakeem.icns
 rm -rf dist/icon.iconset
