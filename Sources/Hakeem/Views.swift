@@ -316,8 +316,11 @@ struct PlanPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Header(m: m, title: m.s("شنو ينظف", "What will be cleaned"))
-            Text(m.s("كلها ترجع وحدها من تحتاجها. أول بناء بعد التنظيف ياخذ وقت أطول.",
-                     "All of this comes back by itself when needed. The first build afterwards takes longer."))
+            Text(m.ready.contains { $0.kind == .archive }
+                 ? m.s("ترجع وحدها من تحتاجها، ما عدا أرشيفات التطبيقات القديمة: مسحها نهائي.",
+                       "This comes back by itself when needed, except old app archives: those are gone for good.")
+                 : m.s("كلها ترجع وحدها من تحتاجها. أول بناء بعد التنظيف ياخذ وقت أطول.",
+                       "All of this comes back by itself when needed. The first build afterwards takes longer."))
                 .foregroundStyle(Color.quiet).fixedSize(horizontal: false, vertical: true)
             Fit(limit: 300) {
                 Group {
@@ -353,6 +356,7 @@ struct PlanPage: View {
         case .cache: m.s("كاش أداة مو شغالة", "Cache of a tool not in use")
         case .app: m.s("كاش برنامج مسدود", "Cache of a closed app")
         case .temp: m.s("ملفات مؤقتة متروكة", "Leftover temporary files")
+        case .archive: m.s("أرشيف قديم، وعندك أحدث منه", "Old archive, a newer one exists")
         }
     }
     func size(_ b: Int64) -> String {
@@ -414,6 +418,7 @@ struct DecidePage: View {
         switch d.reason {
         case .oldDownload(let days): m.s("ملف بالتنزيلات من \(arabicDays(days)).", "In Downloads for \(days) days.")
         case .sharedCopy: m.s("مشتركة ويا نسخة ثانية. مسح وحدة منهن ما يرجع المساحة، لازم الثنتين. شوف يا هي الأصل قبل ما تمسح.", "Shared with another copy. Deleting one frees nothing until both are gone. Check which is the original first.")
+        case .forgotten(let days): m.s("ملف كبير داخل مشاريعك، ما تغير من \(arabicDays(days)). إذا ما تحتاجه امسحه.", "A large file in your projects, unchanged for \(days) days. Delete it if you no longer need it.")
         case .emulator: m.s("محاكي أندرويد. ينمسح ويا كل التطبيقات والحسابات الي بداخله.", "Android emulator. Every app and account inside it goes too.")
         case .driveCache: m.s("ممكن بيه ملفات ما انرفعت. تأكد إن المزامنة كاملة، ونظفه من برنامج Drive نفسه.", "It may hold files that were never uploaded. Check that sync is complete, then clear it in the Drive app.")
         case .idleApp(let h): m.s("رام. مفتوح وما استعملته من \(h) ساعات. يسألك عن الحفظ قبل ما ينسد.", "Memory. Open but unused for \(h) hours. It can ask you to save before closing.")
@@ -449,6 +454,8 @@ struct SettingsPage: View {
             }.padding(3).background(Color.cell, in: Capsule())
             Group {
                 Row(title: m.s("يدير الماك وحده", "Look after this Mac")) { toggle(.init(get: { m.automatic }, set: m.setAutomatic)) }
+                Divider()
+                Row(title: m.s("يمسح أرشيفات التطبيقات القديمة", "Remove old app archives")) { toggle(m.$oldArchives) }
                 Divider()
                 Row(title: m.s("ينبهني إذا ضاقت", "Notify me when space is tight")) { toggle(m.$notify) }
                 Divider()
@@ -486,10 +493,12 @@ struct LogPage: View {
                                 Spacer()
                                 Text("+\(gb(e.gained))").monospacedDigit().foregroundStyle(Color.safe).environment(\.layoutDirection, .leftToRight)
                             }
-                            ForEach(e.items, id: \.path) { i in
+                            if let n = e.joined {
+                                Text(m.s("ضم \(n) ملف مكرر بدون ما يمسح شي", "Joined \(n) identical files, nothing removed")).font(.system(size: 11)).foregroundStyle(Color.quiet)
+                            } else { ForEach(e.items, id: \.path) { i in
                                 Text(i.label).font(.system(size: 11)).foregroundStyle(Color.quiet).lineLimit(1).truncationMode(.middle).help(i.path)
                                     .environment(\.layoutDirection, .leftToRight)
-                            }
+                            } }
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.cell, in: RoundedRectangle(cornerRadius: 16))
                     }
                 }

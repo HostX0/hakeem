@@ -3,7 +3,7 @@
 # UNIVERSAL=1 builds for both Apple silicon and Intel.
 set -euo pipefail
 cd "${0:h}/.."
-VERSION=${VERSION:-0.1.0}
+VERSION=${VERSION:-0.2.0}
 FLAGS=(-c release)
 [[ -n ${UNIVERSAL:-} ]] && FLAGS+=(--arch arm64 --arch x86_64)
 swift build $FLAGS --product Hakeem

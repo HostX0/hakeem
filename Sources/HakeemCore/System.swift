@@ -48,16 +48,17 @@ public struct Policy: Equatable, Sendable {
     /// Caches of closed apps such as browsers.
     public var app: TimeInterval?
     public var temp: TimeInterval = 2 * 86400
+    public var archive: TimeInterval?
 
     public static func automatic(_ level: Level) -> Policy {
         switch level {
         case .calm: Policy(project: nil, cache: nil)
-        case .watch: Policy(project: 3 * 86400, cache: 7 * 86400, app: 86400)
+        case .watch: Policy(project: 3 * 86400, cache: 7 * 86400, app: 86400, archive: 14 * 86400)
         case .tight, .critical: manual
         }
     }
     /// Also what the "Clean now" button uses.
-    public static let manual = Policy(project: 3 * 3600, cache: 3 * 3600, app: 600)
+    public static let manual = Policy(project: 3 * 3600, cache: 3 * 3600, app: 600, archive: 14 * 86400)
 }
 
 public struct Memory: Equatable, Sendable {

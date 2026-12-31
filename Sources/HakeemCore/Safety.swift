@@ -88,10 +88,10 @@ struct Safety {
         case .packages, .build:
             guard let root = c.root, env.roots.contains(root), c.path.hasPrefix(root + "/") else { return .outsideAllowed }
             let inner = c.path.dropFirst(root.count + 1).split(separator: "/").map(String.init)
-            guard let name = inner.last, let rule = BuildRule.byFolder[name] else { return .outsideAllowed }
+            guard let name = inner.last, BuildRule.byFolder[name] != nil else { return .outsideAllowed }
             if inner.contains(where: Self.isProtected) { return .protectedName }
             let parent = (c.path as NSString).deletingLastPathComponent
-            guard Self.hasMarker(rule.markers, in: parent) else { return .noMarker }
+            guard let rule = BuildRule.matching(name, in: parent) else { return .noMarker }
             if !rule.locks.isEmpty {
                 var p = parent, found = false
                 while !found, p == root || p.hasPrefix(root + "/") {
@@ -109,8 +109,11 @@ struct Safety {
                     : c.path == env.home + "/" + rule.path
             }
             return known ? nil : .outsideAllowed
+        case .archive:
+            return Archives.refusal(c, env)
         case .temp:
             let name = (c.path as NSString).lastPathComponent
+            if ([env.temp] + env.sharedTemp).contains(where: { c.path.hasPrefix($0 + "/") }), TempRule.isTestBrowser(c.path) { return nil }
             guard (c.path as NSString).deletingLastPathComponent == env.temp,
                   TempRule.prefixes.contains(where: name.hasPrefix) else { return .outsideAllowed }
             return nil
@@ -118,13 +121,13 @@ struct Safety {
     }
 
     func contents(_ c: Candidate) -> (TreeInfo, Refusal?) {
-        let rule = c.kind == .build || c.kind == .packages ? BuildRule.byFolder[(c.path as NSString).lastPathComponent] : nil
+        let rule = c.kind == .build || c.kind == .packages ? BuildRule.matching((c.path as NSString).lastPathComponent, in: (c.path as NSString).deletingLastPathComponent) : nil
         let info = TreeInfo.scan(c.path, precious: rule?.refusePrecious == true ? BuildRule.precious : [])
         if !info.complete { return (info, .unreadable) }
         if info.precious > 0 { return (info, .precious) }
         if c.path == env.home + "/.nuget/packages", !Self.allFromNuget(c.path) { return (info, .privateSource) }
-        // .build keeps package checkouts of its own; anywhere else a repository inside means someone's work.
-        if let rule, rule.folder != ".build", info.hasGit { return (info, .nestedRepository) }
+        // Package tools keep checkouts of their own; anywhere else a repository inside means someone's work.
+        if let rule, !rule.ownCheckouts, info.hasGit { return (info, .nestedRepository) }
         return (info, nil)
     }
 
@@ -144,6 +147,7 @@ struct Safety {
 
     func use(_ c: Candidate, _ processes: ProcessSnapshot) -> Refusal? {
         if processes.uses(c.owner) || processes.uses(c.path) { return .inUse }
+        if c.kind == .temp, processes.arguments.contains(where: { $0.value.contains(c.path) }) { return .inUse }
         if c.kind == .cache || c.kind == .app {
             let rules = CacheRule.all.filter { r in
                 r.path.hasSuffix("/*") ? c.path.hasPrefix(env.home + "/" + r.path.dropLast(1)) : c.path == env.home + "/" + r.path

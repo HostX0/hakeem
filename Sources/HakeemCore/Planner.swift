@@ -13,7 +13,7 @@ public struct Planner: Sendable {
 
     /// Work to get one gigabyte back: a rebuild is quick, packages must be downloaded again.
     static func effort(_ kind: Candidate.Kind) -> Double {
-        switch kind { case .temp: 0; case .app, .build: 1; case .packages: 2; case .cache: 3 }
+        switch kind { case .temp: 0; case .app, .build: 1; case .packages: 2; case .cache: 3; case .archive: 6 }
     }
 
     /// Space gained for the trouble it may cause.

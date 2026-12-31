@@ -33,6 +33,7 @@ final class Model: ObservableObject {
     @AppStorage("automatic") var automatic = false
     @AppStorage("notify") var notify = true
     @AppStorage("started") var started = false
+    @AppStorage("oldArchives") var oldArchives = false { didSet { rhythm.wake() } }
     @AppStorage("roots") private var rootsText = ""
 
     private var timer: Timer?
@@ -40,6 +41,8 @@ final class Model: ObservableObject {
     private var idleApps = IdleApps()
     private var retry: Task<Void, Never>?
     private var lastSharedSearch = Date.distantPast
+    private var nextJoin = Date.distantPast
+    private var joining = false
     private var lastNotice = Date.distantPast
     private var helpers = IdleHelpers()
     private var used: [pid_t: Date] = [:]
@@ -51,6 +54,11 @@ final class Model: ObservableObject {
     var daysLeft: Int? { forecast.daysLeft(free: disk.free) }
     /// What automatic work goes by: a disk that is filling up fast is treated as fuller than it is.
     var plannedLevel: Level { level.anticipating(daysLeft: daysLeft) }
+    private var environment: HakeemCore.Environment {
+        var env = HakeemCore.Environment.live(extraRoots: extraRoots)
+        env.oldArchives = oldArchives
+        return env
+    }
     var extraRoots: [String] { rootsText.split(separator: "\n").map(String.init) }
     var ready: [Candidate] { plan?.allowed(by: .manual) ?? [] }
     var readyBytes: Int64 { ready.reduce(0) { $0 + $1.bytes } }
@@ -74,7 +82,7 @@ final class Model: ObservableObject {
         forecast = Forecast.load(home: NSHomeDirectory())
         schedule()
         guard started else { return }
-        let env = Environment.live(extraRoots: extraRoots)
+        let env = environment
         Task.detached(priority: .background) { Cleaner(env: env).finishInterrupted() }
         Task { await tick() }
     }
@@ -116,6 +124,24 @@ final class Model: ObservableObject {
         if looked { rhythm.looked(foundWork: gained != nil, free: disk.free, interval: every) }
         if let gained { note(.cleaned(gained)) } else if level <= .watch || !automatic { note(.comfortable) } else { note(.nothingSafe) }
         if level == .critical { warn() }
+        join()
+    }
+
+    /// Once a day, lets identical files share one copy. It only reads until it finds some, and stops when the Mac is needed.
+    private func join() {
+        guard automatic, !joining, Date() >= nextJoin else { return }
+        joining = true
+        let env = environment, end = Date().addingTimeInterval(15 * 60)
+        Task {
+            let result = await Task.detached(priority: .background) {
+                Joiner(env: env).run { Date() > end || Machine.isBusy || Machine.isLowBattery }
+            }.value
+            HistoryEntry.add(result, home: env.home)
+            history = HistoryEntry.load(home: env.home)
+            nextJoin = Date().addingTimeInterval(result.finished ? 86400 : 3600)
+            joining = false
+            refresh()
+        }
     }
     /// The same round, asked for by the user.
     func checkNow() async { rhythm.wake(); await tick() }
@@ -126,7 +152,7 @@ final class Model: ObservableObject {
         guard !isWorking else { return }
         started = true
         phase = .scanning
-        let env = Environment.live(extraRoots: extraRoots), home = env.home
+        let env = environment, home = env.home
         let work = Task.detached(priority: .utility) { () -> (Plan, [Decision]) in
             async let decisions = Decision.onDisk(home: home)
             let plan = Scanner(env: env).plan()
@@ -148,7 +174,7 @@ final class Model: ObservableObject {
             (sharedDecisions, grew) = await Task.detached(priority: .background) {
                 var growth = Growth.load(home: home)
                 growth.record(home: home)
-                return (Decision.sharedCopies(in: roots), growth.biggest)
+                return (Decision.forgotten(in: roots) + Decision.sharedCopies(in: roots), growth.biggest)
             }.value
         }
     }
@@ -170,7 +196,7 @@ final class Model: ObservableObject {
     private func run(_ list: [Candidate], policy: Policy, automatic: Bool) async {
         guard !list.isEmpty, !isWorking else { return }
         phase = .cleaning(list[0].label)
-        let env = Environment.live(extraRoots: extraRoots)
+        let env = environment
         let live = Task { @MainActor [weak self] in // the number on screen follows the real disk
             while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(400)); if let d = Disk.read() { self?.disk = d } }
         }

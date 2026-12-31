@@ -78,6 +78,8 @@ public struct TreeInfo: Sendable {
             out.onPaper += info.disk_bytes
             out.precious += Int(info.precious)
             if info.has_git != 0 { out.hasGit = true }
+            // A finished app or archive is a folder, not a file.
+            if !precious.isEmpty { out.precious += children.count { precious.contains(($0.name as NSString).pathExtension.lowercased()) } }
             if info.complete == 0 { out.complete = false }
             newest = max(newest, Int(info.newest_mtime), f.modified)
             return children.map { .init(path: f.path + "/" + $0.name, modified: $0.modified, tag: ()) }

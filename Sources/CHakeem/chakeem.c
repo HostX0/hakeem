@@ -1,17 +1,22 @@
 #include "chakeem.h"
 #include <errno.h>
+#include <copyfile.h>
 #include <fcntl.h>
+#include <fts.h>
 #include <libproc.h>
 #include <mach/mach_time.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/attr.h>
+#include <sys/clonefile.h>
 #include <sys/proc_info.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/vnode.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 static int is_precious(const char *name, const char *const *list) {
@@ -182,4 +187,102 @@ int32_t hk_proc_usage(int32_t pid, int64_t *footprint, double *cpu_seconds, doub
     *cpu_seconds = (double)(r.ri_user_time + r.ri_system_time) * tick;
     *age_seconds = (double)(mach_absolute_time() - r.ri_proc_start_abstime) * tick;
     return 0;
+}
+
+static int ordinary(const struct stat *s) {
+    return S_ISREG(s->st_mode) && s->st_nlink == 1 && s->st_uid == getuid() && s->st_flags == 0;
+}
+
+void hk_each_file(const char *root, int64_t minimum, int64_t before, hk_file_cb cb, void *ctx) {
+    char *const roots[] = {(char *)root, NULL};
+    FTS *tree = fts_open(roots, FTS_PHYSICAL | FTS_XDEV | FTS_NOCHDIR, NULL);
+    if (!tree) return;
+    for (FTSENT *e; (e = fts_read(tree));) {
+        if (e->fts_info != FTS_F || !e->fts_statp) continue;
+        const struct stat *s = e->fts_statp;
+        if (s->st_size < minimum || s->st_mtimespec.tv_sec >= before || s->st_ctimespec.tv_sec >= before || !ordinary(s)) continue;
+        hk_file f = {s->st_size, s->st_mtimespec.tv_sec, s->st_ino};
+        cb(e->fts_path, &f, ctx);
+    }
+    fts_close(tree);
+}
+
+int64_t hk_first_block(const char *path) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct log2phys place = {0, 4096, 0};
+    int ok = fcntl(fd, F_LOG2PHYS_EXT, &place) == 0;
+    close(fd);
+    return ok ? place.l2p_devoffset : -1;
+}
+
+static int same_bytes(int a, int b, int64_t size) {
+    enum { STEP = 1 << 20 };
+    char *x = malloc(STEP), *y = malloc(STEP);
+    int same = x && y;
+    fcntl(a, F_NOCACHE, 1); fcntl(b, F_NOCACHE, 1);   // leave the file cache to the programs in use
+    for (int64_t at = 0; same && at < size;) {
+        size_t want = size - at < STEP ? (size_t)(size - at) : STEP;
+        if (pread(a, x, want, at) != (ssize_t)want || pread(b, y, want, at) != (ssize_t)want || memcmp(x, y, want) != 0) same = 0;
+        at += (int64_t)want;
+    }
+    free(x); free(y);
+    return same;
+}
+
+/// The clone brings the attributes of `keep`; what `copy` does not have must go.
+static int drop_extra_attributes(const char *path, const char *model) {
+    ssize_t n = listxattr(path, NULL, 0, XATTR_NOFOLLOW);
+    if (n <= 0) return n == 0;
+    char *names = malloc((size_t)n);
+    if (!names) return 0;
+    n = listxattr(path, names, (size_t)n, XATTR_NOFOLLOW);
+    for (char *p = names; n > 0 && p < names + n; p += strlen(p) + 1)
+        if (getxattr(model, p, NULL, 0, 0, XATTR_NOFOLLOW) < 0) removexattr(path, p, XATTR_NOFOLLOW);
+    free(names);
+    return n >= 0;
+}
+
+static int64_t private_size(const char *path) {
+    struct attrlist want = {.bitmapcount = ATTR_BIT_MAP_COUNT, .forkattr = ATTR_CMNEXT_PRIVATESIZE};
+    struct { uint32_t length; off_t size; } __attribute__((aligned(4), packed)) got = {0, 0};
+    return getattrlist(path, &want, &got, sizeof got, FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED) == 0 ? got.size : 0;
+}
+
+int32_t hk_join(const char *keep, const char *copy, const hk_file *seen, int64_t *freed) {
+    *freed = 0;
+    struct stat old, folder, now, made;
+    char parent[PATH_MAX], temp[PATH_MAX];
+    if (strlcpy(parent, copy, sizeof parent) >= sizeof parent) return -1;
+    char *slash = strrchr(parent, '/');
+    if (!slash || slash == parent) return -1;
+    *slash = 0;
+    if (lstat(copy, &old) != 0 || !ordinary(&old) || old.st_size != seen->size || old.st_ino != seen->inode
+        || old.st_mtimespec.tv_sec != seen->mtime || lstat(parent, &folder) != 0 || !S_ISDIR(folder.st_mode)) return -1;
+    if (snprintf(temp, sizeof temp, "%s/.hakeem-joining-%d-%llx", parent, getpid(), (unsigned long long)mach_absolute_time()) >= (int)sizeof temp) return -1;
+    if (clonefile(keep, temp, CLONE_NOFOLLOW) != 0) return -1;
+
+    int32_t result = -1;
+    int64_t own = private_size(copy);
+    int a = open(temp, O_RDONLY | O_NOFOLLOW | O_CLOEXEC), b = open(copy, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (a >= 0 && b >= 0 && fstat(a, &made) == 0) {
+        if (made.st_size != old.st_size || !same_bytes(a, b, old.st_size)) result = 0;
+        else if (drop_extra_attributes(temp, copy) && copyfile(copy, temp, NULL, COPYFILE_METADATA | COPYFILE_NOFOLLOW) == 0) {
+            struct attrlist born = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_CRTIME};
+            struct timespec birth = old.st_birthtimespec, times[2] = {old.st_atimespec, old.st_mtimespec};
+            setattrlist(temp, &born, &birth, sizeof birth, FSOPT_NOFOLLOW);
+            // The last look before the switch: anything that touched the file meanwhile wins.
+            if (utimensat(AT_FDCWD, temp, times, AT_SYMLINK_NOFOLLOW) == 0 && lstat(temp, &made) == 0 && made.st_mode == old.st_mode
+                && made.st_gid == old.st_gid && lstat(copy, &now) == 0 && now.st_ino == old.st_ino && now.st_size == old.st_size
+                && now.st_mtimespec.tv_sec == old.st_mtimespec.tv_sec && now.st_mtimespec.tv_nsec == old.st_mtimespec.tv_nsec
+                && now.st_ctimespec.tv_sec == old.st_ctimespec.tv_sec && now.st_ctimespec.tv_nsec == old.st_ctimespec.tv_nsec
+                && rename(temp, copy) == 0) result = 1;
+        }
+    }
+    if (a >= 0) close(a);
+    if (b >= 0) close(b);
+    if (result == 1) *freed = own; else unlink(temp);
+    struct timespec before[2] = {folder.st_atimespec, folder.st_mtimespec};
+    utimensat(AT_FDCWD, parent, before, AT_SYMLINK_NOFOLLOW);
+    return result;
 }

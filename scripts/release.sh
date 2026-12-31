@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "${0:h}/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
-export VERSION=${VERSION:-0.1.0} UNIVERSAL=1
+export VERSION=${VERSION:-0.2.0} UNIVERSAL=1
 PROFILE=${PROFILE:-hakeem-notary}
 APP=dist/Hakeem.app ZIP=dist/Hakeem-$VERSION.zip
 

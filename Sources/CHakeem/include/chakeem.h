@@ -32,3 +32,19 @@ int32_t hk_proc_each(hk_proc_cb cb, void *ctx);
 
 /// Memory footprint in bytes and CPU time in seconds. Returns 0 on success.
 int32_t hk_proc_usage(int32_t pid, int64_t *footprint, double *cpu_seconds, double *age_seconds);
+
+typedef struct { int64_t size, mtime; uint64_t inode; } hk_file;
+typedef void (*hk_file_cb)(const char *path, const hk_file *file, void *ctx);
+/// Reports ordinary files of the current user of at least `minimum` bytes that have been left alone since
+/// `before`. Compressed, locked, cloud-only and hard-linked files are left out, and links are not followed.
+void hk_each_file(const char *root, int64_t minimum, int64_t before, hk_file_cb cb, void *ctx);
+
+/// Where the first block of a file sits on the disk. Two files with the same place already share their data.
+/// Returns -1 when it cannot be told.
+int64_t hk_first_block(const char *path);
+
+/// Makes `copy` share its data with `keep` when both hold exactly the same bytes. Name, dates, permissions and
+/// attributes of `copy` stay as they are. Returns 1 when joined, 0 when the contents differ, -1 when `copy` was
+/// left alone for any other reason (it changed meanwhile, another disk, no permission).
+/// `freed` receives what the join really gives back: data of `copy` that nothing else was sharing.
+int32_t hk_join(const char *keep, const char *copy, const hk_file *seen, int64_t *freed);

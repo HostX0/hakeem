@@ -10,6 +10,22 @@ struct BuildRule: Sendable {
     /// Refuse when the folder holds a database, key or finished app.
     var refusePrecious = false
     var kind: Candidate.Kind = .build
+    /// Where the folder sits below the project, such as "build/app". The markers are then looked for in the project.
+    var under = ""
+    /// Something the tool itself always writes inside.
+    var inside: String?
+    /// Holds package checkouts the tool made, so a repository inside is not someone's work.
+    var ownCheckouts = false
+
+    /// The folder that must hold the markers, or nil when this one is not in its usual place.
+    func project(of parent: String) -> String? {
+        guard !under.isEmpty else { return parent }
+        return parent.hasSuffix("/" + under) ? String(parent.dropLast(under.count + 1)) : nil
+    }
+    func matches(_ name: String, in parent: String) -> Bool {
+        guard name == folder, let project = project(of: parent), Safety.hasMarker(markers, in: project) else { return false }
+        return inside.map { FileManager.default.fileExists(atPath: "\(parent)/\(name)/\($0)") } ?? true
+    }
 
     static let all: [BuildRule] = [
         .init(folder: "node_modules", markers: ["package.json"],
@@ -22,9 +38,18 @@ struct BuildRule: Sendable {
         .init(folder: "bin", markers: ["*.csproj", "*.fsproj", "*.vbproj"], refusePrecious: true),
         .init(folder: "obj", markers: ["*.csproj", "*.fsproj", "*.vbproj"], refusePrecious: true),
         .init(folder: "target", markers: ["Cargo.toml"], refusePrecious: true),
-        .init(folder: ".build", markers: ["Package.swift"], refusePrecious: false),
+        .init(folder: ".build", markers: ["Package.swift"], ownCheckouts: true),
+        // Steps between source and app. The finished apps in build/app/outputs stay.
+        .init(folder: "intermediates", markers: ["pubspec.yaml"], under: "build/app"),
+        .init(folder: "intermediates", markers: ["build.gradle", "build.gradle.kts"], under: "build"),
+        .init(folder: "test_cache", markers: ["pubspec.yaml"], under: "build"),
+        .init(folder: "Intermediates.noindex", markers: ["Products"]),
+        .init(folder: "SourcePackages", markers: ["*"], inside: "workspace-state.json", ownCheckouts: true),
     ]
-    static let byFolder = Dictionary(uniqueKeysWithValues: all.map { ($0.folder, $0) })
+    static let byFolder = Dictionary(grouping: all, by: \.folder)
+    static func matching(_ name: String, in parent: String) -> BuildRule? {
+        byFolder[name]?.first { $0.matches(name, in: parent) }
+    }
 
     /// Installed packages without a project file beside them are not searched for smaller pieces.
     static let neverEnter: Set<String> = ["node_modules", "Pods"]
@@ -54,6 +79,7 @@ public struct CacheRule: Sendable {
         .init(label: "NuGet packages", path: ".nuget/packages", names: ["dotnet", "MSBuild", "rider"], arguments: ["OmniSharp", "\\.dll"]),
         .init(label: "Dart packages", path: ".pub-cache/hosted/pub.dev", names: ["dart", "dartvm", "dartaotruntime", "flutter", "studio"],
               arguments: ["flutter_tools", "\\b(dart|flutter) "]),
+        .init(label: "Dart analysis", path: ".dartServer/.analysis-driver", names: ["dart", "dartvm", "dartaotruntime"], arguments: ["analysis_server"]),
         .init(label: "uv", path: ".cache/uv", names: ["uv", "uvx"]),
         .init(label: "CocoaPods", path: "Library/Caches/CocoaPods/Pods", arguments: ["\\bpod (install|update|repo)\\b"]),
         .init(label: "SwiftPM", path: "Library/Caches/org.swift.swiftpm",
@@ -71,13 +97,20 @@ public struct CacheRule: Sendable {
     ]
 }
 
-/// Folders that Xcode and Flutter leave in the temporary folder.
+/// Folders that tools leave in the temporary folders.
 enum TempRule {
     static let prefixes = ["XcodeDistPipeline.", "flutter_tools."]
+
+    /// A throwaway Chrome profile, made by a test that drives a browser. Recognised by what Chrome itself writes.
+    static func isTestBrowser(_ path: String) -> Bool {
+        ["Local State", "Last Version", "Default/Preferences"].allSatisfy { FileManager.default.fileExists(atPath: path + "/" + $0) }
+    }
+    /// How far below a temporary folder such a profile is looked for.
+    static let depth = 6
 }
 
 public struct Candidate: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Codable, Sendable { case packages, build, cache, app, temp }
+    public enum Kind: String, Codable, Sendable { case packages, build, cache, app, temp, archive }
     public var path: String
     public var kind: Kind
     /// Short name for the list: a project path or a tool name.
@@ -102,6 +135,7 @@ public struct Candidate: Identifiable, Equatable, Sendable {
         case .cache: policy.cache
         case .app: policy.app
         case .temp: policy.temp
+        case .archive: policy.archive
         }
         guard let limit else { return false }
         return now.timeIntervalSince(lastUsed) >= limit
@@ -117,6 +151,10 @@ public struct Environment: Sendable {
     public var home: String
     public var temp: String
     public var roots: [String]
+    /// Temporary folders shared by all programs, where only test browsers are looked for.
+    public var sharedTemp: [String] = []
+    /// Whether old Xcode archives may go once a newer one of the same app exists. They do not come back.
+    public var oldArchives = false
     public var now: @Sendable () -> Date = { Date() }
     public var processes: @Sendable () -> ProcessSnapshot = { ProcessSnapshot.take() }
 
@@ -134,8 +172,10 @@ public struct Environment: Sendable {
         let home = canonical(NSHomeDirectory()) ?? NSHomeDirectory()
         let usual = ["Developer", "Projects", "Code", "Sites", "src", "dev", "repos", "workspace",
                      "Documents/Codex", "Documents/GitHub", "Documents/Projects"].map { home + "/" + $0 }
-        return Environment(home: home, temp: canonical(NSTemporaryDirectory()) ?? NSTemporaryDirectory(),
-                           roots: mergeRoots(usual + extraRoots))
+        var env = Environment(home: home, temp: canonical(NSTemporaryDirectory()) ?? NSTemporaryDirectory(),
+                              roots: mergeRoots(usual + extraRoots))
+        env.sharedTemp = ["/private/tmp"]
+        return env
     }
 
     /// Keeps existing folders once, without ones nested in another.

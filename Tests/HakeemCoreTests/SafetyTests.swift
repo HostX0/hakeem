@@ -208,4 +208,70 @@ final class SafetyTests: XCTestCase {
         try file(".pub-cache/hosted/pub.example.com/a/b.dart", at: home); try age()
         XCTAssertFalse(scan().candidates.contains { $0.path.contains("pub-cache") })
     }
+
+    func testRemovesOnlyThrowawayTestBrowsers() throws {
+        let shared = base + "/shared"
+        env.sharedTemp = [shared]
+        for p in ["job/out/prof1", "job/out/busy"] {
+            for f in ["Local State", "Last Version", "Default/Preferences"] { try file("\(p)/\(f)", at: shared) }
+        }
+        try file("job/out/notes/Local State", at: shared); try file("job/out/result.txt", at: shared)
+        // A real profile outside the temporary folders is never looked at.
+        for f in ["Local State", "Last Version", "Default/Preferences"] { try file("Library/Application Support/Google/Chrome/\(f)", at: home) }
+        try age()
+        env.processes = { [shared] in Self.processes { $0.arguments = [.init(pid: 1, value: "chrome --user-data-dir=\(shared)/job/out/busy")] } }
+        let plan = scan()
+        XCTAssertEqual(plan.candidates.map(\.path), [shared + "/job/out/prof1"])
+        XCTAssertEqual(reason(plan, "busy"), .inUse)
+        XCTAssertEqual(Cleaner(env: env).clean(plan.candidates, policy: .manual).removed.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: shared + "/job/out/result.txt"))
+        let real = Candidate(path: home + "/Library/Application Support/Google/Chrome", kind: .temp, label: "", bytes: 0, lastUsed: .distantPast, owner: "", root: nil)
+        XCTAssertEqual(Safety(env: env).shape(real), .outsideAllowed)
+    }
+
+    func testRemovesBuildStepsButNotFinishedApps() throws {
+        try file("shop/pubspec.yaml"); try file("shop/lib/main.dart")
+        try file("shop/build/app/intermediates/dex/a.dex"); try file("shop/build/app/intermediates/bundle/intermediary-bundle.aab")
+        try file("shop/build/app/outputs/release.aab"); try file("shop/build/test_cache/x.dill")
+        try file("native/build.gradle"); try file("native/build/intermediates/a.dex"); try file("native/build/outputs/a.apk")
+        try file("dd/Build/Products/App.app/App"); try file("dd/Build/Intermediates.noindex/a.o")
+        try file("dd/SourcePackages/workspace-state.json"); try file("dd/SourcePackages/checkouts/lib/.git/HEAD")
+        // The same names without their tool around them.
+        try file("notes/intermediates/essay.txt"); try file("notes/build/app/intermediates/essay.txt")
+        try file("notes/SourcePackages/mine.swift"); try file("notes/Intermediates.noindex/a.txt")
+        try file("net/App.csproj"); try file("net/bin/Old.xcarchive/Info.plist")
+        try age()
+        let plan = scan()
+        XCTAssertEqual(Set(plan.candidates.map { String($0.path.dropFirst(root.count + 1)) }),
+                       ["shop/build/app/intermediates", "shop/build/test_cache", "native/build/intermediates", "dd/Build/Intermediates.noindex", "dd/SourcePackages"])
+        XCTAssertEqual(reason(plan, "net/bin"), .precious)
+        XCTAssertEqual(Cleaner(env: env).clean(plan.candidates, policy: .manual).removed.count, 5)
+        for kept in ["shop/build/app/outputs/release.aab", "native/build/outputs/a.apk", "dd/Build/Products/App.app/App", "notes/build/app/intermediates/essay.txt"] { XCTAssertTrue(exists(kept), kept) }
+    }
+
+    func archive(_ path: String, _ app: String, days: Double, sent: Bool = false) throws {
+        var info: [String: Any] = ["ApplicationProperties": ["CFBundleIdentifier": app], "CreationDate": Date().addingTimeInterval(-days * 86400)]
+        if sent { info["Distributions"] = [["destination": "upload"]] }
+        try file(path + "/dSYMs/a"); try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: URL(fileURLWithPath: root + "/" + path + "/Info.plist"))
+    }
+
+    func testKeepsTheNewestArchiveOfEveryApp() throws {
+        try archive("shop/archives/1.xcarchive", "shop", days: 90); try archive("shop/archives/2.xcarchive", "shop", days: 60, sent: true)
+        try archive("shop/archives/3.xcarchive", "shop", days: 50); try archive("shop/4.xcarchive", "shop", days: 30)
+        try archive("only/1.xcarchive", "only", days: 400)
+        try archive("signing/1.xcarchive", "shop", days: 80); try file("odd/1.xcarchive/readme.txt")
+        try archive("new/1.xcarchive", "fresh", days: 5); try archive("new/2.xcarchive", "fresh", days: 1)
+        try age(Date().addingTimeInterval(-20 * 86400))
+        XCTAssertEqual(scan().candidates.map(\.path), [], "off until it is turned on")
+        env.oldArchives = true
+        let plan = scan()
+        XCTAssertEqual(Set(plan.candidates.map(\.path)), [root + "/shop/archives/1.xcarchive", root + "/shop/archives/3.xcarchive"])
+        XCTAssertEqual(reason(plan, "signing/1.xcarchive"), .protectedName)
+        XCTAssertEqual(reason(plan, "new/1.xcarchive"), .recent)
+        // Without the newer one, nothing old may go.
+        try FileManager.default.removeItem(atPath: root + "/shop/4.xcarchive")
+        XCTAssertEqual(Cleaner(env: env).clean(plan.candidates, policy: .manual).removed.count, 0)
+        XCTAssertEqual(Cleaner(env: env).clean(scan().candidates, policy: .manual).removed.map(\.path), [root + "/shop/archives/1.xcarchive"])
+        XCTAssertTrue(exists("shop/archives/3.xcarchive")); XCTAssertTrue(exists("shop/archives/2.xcarchive")); XCTAssertTrue(exists("only/1.xcarchive"))
+    }
 }

@@ -20,7 +20,7 @@ public struct Scanner: Sendable {
         var plan = Plan()
         let safety = Safety(env: env), processes = env.processes()
         var found: [Candidate] = env.roots.flatMap { projectCandidates(root: $0) }
-        found += cacheCandidates() + tempCandidates()
+        found += cacheCandidates() + tempCandidates() + (env.oldArchives ? Archives.old(env) : [])
         for var c in found {
             if let r = safety.use(c, processes) { plan.skipped.append(.init(path: c.path, reason: r)); continue }
             if !c.allowed(by: .manual, now: env.now()) { plan.skipped.append(.init(path: c.path, reason: .recent)); continue }
@@ -83,7 +83,7 @@ public struct Scanner: Sendable {
 
     enum Role { case build(BuildRule), skip, source }
     static func role(_ name: String, in folder: String) -> Role {
-        if let rule = BuildRule.byFolder[name], Safety.hasMarker(rule.markers, in: folder) { return .build(rule) }
+        if let rule = BuildRule.matching(name, in: folder) { return .build(rule) }
         return BuildRule.neverEnter.contains(name) || Safety.isProtected(name) ? .skip : .source
     }
     static func gitActivity(_ path: String) -> Int { ["index", "HEAD", "logs/HEAD"].map { mtime(path + "/" + $0) }.max() ?? 0 }
@@ -103,11 +103,22 @@ public struct Scanner: Sendable {
     }
 
     func tempCandidates() -> [Candidate] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: env.temp)) ?? [])
+        let known = ((try? FileManager.default.contentsOfDirectory(atPath: env.temp)) ?? [])
             .filter { n in TempRule.prefixes.contains(where: n.hasPrefix) }
             .map { env.temp + "/" + $0 }.filter(Safety.isRealFolder)
-            .map { Candidate(path: $0, kind: .temp, label: ($0 as NSString).lastPathComponent, bytes: 0,
-                             lastUsed: .distantPast, owner: $0, root: nil) }
+        let browsers = ([env.temp] + env.sharedTemp).flatMap { testBrowsers(in: $0, depth: TempRule.depth) }
+        return (known + browsers).map {
+            Candidate(path: $0, kind: .temp, label: ($0 as NSString).lastPathComponent, bytes: 0, lastUsed: .distantPast, owner: $0, root: nil)
+        }
+    }
+
+    private func testBrowsers(in folder: String, depth: Int) -> [String] {
+        guard depth > 0 else { return [] }
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).flatMap { name -> [String] in
+            let path = folder + "/" + name
+            guard Safety.isRealFolder(path), !BuildRule.neverEnter.contains(name), name != ".git" else { return [] }
+            return TempRule.isTestBrowser(path) ? [path] : testBrowsers(in: path, depth: depth - 1)
+        }
     }
 
     static func note(_ map: inout [String: Int], _ key: String, _ value: Int) {

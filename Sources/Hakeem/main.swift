@@ -14,10 +14,20 @@ if CommandLine.arguments.contains("--copies") {
     exit(0)
 }
 
+/// `Hakeem --join` lets identical files in the project folders share one copy, as the app does once a day.
+if CommandLine.arguments.contains("--join") {
+    let start = Date(), before = Disk.read()!.free, env = Environment.live(extraRoots: [])
+    let r = Joiner(env: env).run()
+    HistoryEntry.add(r, home: env.home)
+    print("joined \(r.files) files, \(r.bytes / 1_000_000) MB; free \(gb(before)) -> \(gb(Disk.read()!.free)) GB; took \(Int(Date().timeIntervalSince(start))) s")
+    exit(0)
+}
+
 /// `Hakeem --scan` prints what would be removed and why the rest is left. It never removes anything.
 if CommandLine.arguments.contains("--scan") {
     let extra = CommandLine.arguments.drop { $0 != "--scan" }.dropFirst().filter { !$0.hasPrefix("-") }
-    let env = Environment.live(extraRoots: Array(extra)), start = Date()
+    var env = Environment.live(extraRoots: Array(extra)); let start = Date()
+    env.oldArchives = CommandLine.arguments.contains("--archives") || UserDefaults(suiteName: "io.github.hostx0.hakeem")?.bool(forKey: "oldArchives") == true
     let plan = Scanner(env: env).plan()
     let disk = Disk.read()!, space = Forecast.load(home: env.home)
     let level = Level(disk: disk).anticipating(daysLeft: space.daysLeft(free: disk.free))

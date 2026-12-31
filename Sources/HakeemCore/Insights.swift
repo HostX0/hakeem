@@ -10,6 +10,7 @@ public struct Decision: Identifiable, Equatable, Sendable {
         case idleApp(hours: Int)
         case restart(days: Int)
         case sharedCopy
+        case forgotten(days: Int)
     }
     public enum Action: Equatable, Sendable { case trash([String]), show([String]), quit(pid: Int32), none }
     public var id: String
@@ -51,6 +52,22 @@ public struct Decision: Identifiable, Equatable, Sendable {
     public static func sharedCopies(in roots: [String]) -> [Decision] {
         SharedCopies.find(in: roots).map {
             .init(id: "shared-" + $0.path, name: ($0.path as NSString).lastPathComponent, bytes: $0.shared, reason: .sharedCopy, action: .show([$0.path]))
+        }
+    }
+
+    /// Very large files in project folders that nobody touched for two weeks. Only shown.
+    public static func forgotten(in roots: [String], now: Date = Date(), minimum: Int64 = 2 * gigabyte) -> [Decision] {
+        final class Box { var found: [(String, hk_file)] = [] }
+        let box = Box()
+        for root in roots {
+            hk_each_file(root, minimum, Int64(now.timeIntervalSince1970) - 14 * 86400, { path, info, ctx in
+                guard let path, let info, let ctx else { return }
+                Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue().found.append((String(cString: path), info.pointee))
+            }, Unmanaged.passUnretained(box).toOpaque())
+        }
+        return box.found.sorted { $0.1.size > $1.1.size }.prefix(3).map { path, f in
+            .init(id: "file-" + path, name: (path as NSString).lastPathComponent, bytes: f.size,
+                  reason: .forgotten(days: Int(now.timeIntervalSince1970 - Double(f.mtime)) / 86400), action: .show([path]))
         }
     }
 
@@ -157,8 +174,18 @@ public struct HistoryEntry: Codable, Identifiable, Sendable {
     }
     public static func add(_ r: CleanResult, automatic: Bool, home: String) {
         guard !r.removed.isEmpty else { return }
-        let e = HistoryEntry(date: Date(), gained: r.gained, automatic: automatic,
-                             items: r.removed.map { .init(label: $0.label, path: $0.path, bytes: $0.bytes) })
+        add(HistoryEntry(date: Date(), gained: r.gained, automatic: automatic,
+                         items: r.removed.map { .init(label: $0.label, path: $0.path, bytes: $0.bytes) }), home: home)
+    }
+    /// Identical files that now share one copy. Nothing was removed.
+    public static func add(_ r: Joiner.Result, home: String) {
+        guard r.files > 0 else { return }
+        add(HistoryEntry(date: Date(), gained: r.bytes, automatic: true, items: [.init(label: "\(r.files)", path: joinedPath, bytes: r.bytes)]), home: home)
+    }
+    static let joinedPath = "joined"
+    /// How many files were joined, when this entry is about that.
+    public var joined: Int? { items.count == 1 && items[0].path == Self.joinedPath ? Int(items[0].label) : nil }
+    private static func add(_ e: HistoryEntry, home: String) {
         try? JSONEncoder().encode(Array((load(home: home) + [e]).suffix(300))).write(to: file(home), options: .atomic)
     }
 }
